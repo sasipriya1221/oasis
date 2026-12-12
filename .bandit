@@ -1,0 +1,4 @@
+[bandit]
+exclude_dirs = .venv,venv,tests,__pycache__,.git
+# B101: demo assertions; B104/B110: legacy mcp_server.py SSE bind & fallback; B501: legacy local Splunk self-signed TLS
+skips = B101,B104,B110,B501
