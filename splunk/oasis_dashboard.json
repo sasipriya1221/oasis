@@ -1,0 +1,206 @@
+{
+  "visualizations": {
+    "viz_kpi_total": {
+      "type": "splunk.singlevalue",
+      "title": "Total Gateway Evaluations (24h)",
+      "dataSources": {
+        "primary": "ds_kpi_summary"
+      },
+      "options": {
+        "majorValue": "> primary | seriesByName('total_events') | lastPoint()",
+        "backgroundColor": "#171D21",
+        "majorColor": "#F2F4F5"
+      }
+    },
+    "viz_kpi_blocked": {
+      "type": "splunk.singlevalue",
+      "title": "Blocked Requests (24h)",
+      "dataSources": {
+        "primary": "ds_kpi_summary"
+      },
+      "options": {
+        "majorValue": "> primary | seriesByName('blocked_count') | lastPoint()",
+        "backgroundColor": "#171D21",
+        "majorColor": "#DC4E41"
+      }
+    },
+    "viz_kpi_approved": {
+      "type": "splunk.singlevalue",
+      "title": "Approved Requests (24h)",
+      "dataSources": {
+        "primary": "ds_kpi_summary"
+      },
+      "options": {
+        "majorValue": "> primary | seriesByName('approved_count') | lastPoint()",
+        "backgroundColor": "#171D21",
+        "majorColor": "#53A051"
+      }
+    },
+    "viz_kpi_escalated": {
+      "type": "splunk.singlevalue",
+      "title": "Human Escalations Queued (24h)",
+      "dataSources": {
+        "primary": "ds_kpi_summary"
+      },
+      "options": {
+        "majorValue": "> primary | seriesByName('escalated_count') | lastPoint()",
+        "backgroundColor": "#171D21",
+        "majorColor": "#F8BE34"
+      }
+    },
+    "viz_verdicts_over_time": {
+      "type": "splunk.area",
+      "title": "Allowed vs. Blocked vs. Escalated Requests Over Time",
+      "dataSources": {
+        "primary": "ds_verdicts_over_time"
+      },
+      "options": {
+        "stackMode": "stacked",
+        "legendDisplay": "bottom",
+        "seriesColorsByField": {
+          "APPROVED": "#53A051",
+          "BLOCKED": "#DC4E41",
+          "ESCALATED": "#F8BE34"
+        }
+      }
+    },
+    "viz_top_blocked_owasp": {
+      "type": "splunk.bar",
+      "title": "Top Blocked Reasons by OWASP Category & MITRE Technique",
+      "dataSources": {
+        "primary": "ds_top_blocked_reasons"
+      },
+      "options": {
+        "legendDisplay": "off",
+        "dataValuesDisplay": "all",
+        "seriesColors": ["#DC4E41"]
+      }
+    },
+    "viz_mitre_table": {
+      "type": "splunk.table",
+      "title": "Blocked Events Breakdown (OWASP / MITRE / Node)",
+      "dataSources": {
+        "primary": "ds_blocked_breakdown"
+      },
+      "options": {
+        "count": 15
+      }
+    },
+    "viz_escalation_by_agent": {
+      "type": "splunk.column",
+      "title": "Human Escalations by Agent & Action",
+      "dataSources": {
+        "primary": "ds_escalations_by_agent"
+      },
+      "options": {
+        "stackMode": "stacked",
+        "legendDisplay": "bottom"
+      }
+    },
+    "viz_escalation_queue": {
+      "type": "splunk.table",
+      "title": "Human Escalation Review Queue (Recent)",
+      "dataSources": {
+        "primary": "ds_escalation_queue"
+      },
+      "options": {
+        "count": 20
+      }
+    }
+  },
+  "dataSources": {
+    "ds_kpi_summary": {
+      "type": "ds.search",
+      "name": "OASIS KPI Summary",
+      "options": {
+        "query": "index=main sourcetype=sentinelguard | spath | stats count AS total_events count(eval(final_verdict=\"BLOCKED\")) AS blocked_count count(eval(final_verdict=\"APPROVED\")) AS approved_count count(eval(final_verdict=\"ESCALATED\" OR event_type=\"human_escalation\")) AS escalated_count",
+        "queryParameters": {
+          "earliest": "$global_time.earliest$",
+          "latest": "$global_time.latest$"
+        }
+      }
+    },
+    "ds_verdicts_over_time": {
+      "type": "ds.search",
+      "name": "Allowed vs Blocked Requests Over Time",
+      "options": {
+        "query": "index=main sourcetype=sentinelguard | spath | eval verdict=coalesce(final_verdict, \"UNKNOWN\") | timechart span=15m count by verdict",
+        "queryParameters": {
+          "earliest": "$global_time.earliest$",
+          "latest": "$global_time.latest$"
+        }
+      }
+    },
+    "ds_top_blocked_reasons": {
+      "type": "ds.search",
+      "name": "Top Blocked Reasons by OWASP and MITRE",
+      "options": {
+        "query": "index=main sourcetype=sentinelguard | spath | where outcome=\"blocked\" OR final_verdict=\"BLOCKED\" | eval category=coalesce(owasp, node, \"Policy Violation\") . \" [\" . coalesce(mitre_technique, \"N/A\") . \"]\" | stats count by category | sort - count | head 10",
+        "queryParameters": {
+          "earliest": "$global_time.earliest$",
+          "latest": "$global_time.latest$"
+        }
+      }
+    },
+    "ds_blocked_breakdown": {
+      "type": "ds.search",
+      "name": "Blocked Events Detailed Table",
+      "options": {
+        "query": "index=main sourcetype=sentinelguard | spath | where outcome=\"blocked\" | stats count latest(reason) AS sample_reason avg(latency_ms) AS avg_latency_ms by node, owasp, mitre_technique, agent_id | eval avg_latency_ms=round(avg_latency_ms, 2) | sort - count",
+        "queryParameters": {
+          "earliest": "$global_time.earliest$",
+          "latest": "$global_time.latest$"
+        }
+      }
+    },
+    "ds_escalations_by_agent": {
+      "type": "ds.search",
+      "name": "Human Escalations by Agent and Action",
+      "options": {
+        "query": "index=main sourcetype=sentinelguard | spath | where event_type=\"human_escalation\" OR final_verdict=\"ESCALATED\" | eval tool=coalesce(tool_name, action, \"unknown\") | chart count over agent_id by tool",
+        "queryParameters": {
+          "earliest": "$global_time.earliest$",
+          "latest": "$global_time.latest$"
+        }
+      }
+    },
+    "ds_escalation_queue": {
+      "type": "ds.search",
+      "name": "Human Escalation Review Queue",
+      "options": {
+        "query": "index=main sourcetype=sentinelguard | spath | where event_type=\"human_escalation\" OR outcome=\"escalated\" | table _time, escalation_id, agent_id, role, tool_name, source_node, reason, final_verdict | sort - _time | head 50",
+        "queryParameters": {
+          "earliest": "$global_time.earliest$",
+          "latest": "$global_time.latest$"
+        }
+      }
+    }
+  },
+  "inputs": {
+    "input_global_trp": {
+      "type": "input.timerange",
+      "title": "Time Range",
+      "options": {
+        "defaultValue": "-24h@h,now",
+        "token": "global_time"
+      }
+    }
+  },
+  "layout": {
+    "type": "grid",
+    "globalInputs": ["input_global_trp"],
+    "structure": [
+      { "item": "viz_kpi_total", "type": "block", "position": { "x": 0, "y": 0, "w": 300, "h": 140 } },
+      { "item": "viz_kpi_blocked", "type": "block", "position": { "x": 300, "y": 0, "w": 300, "h": 140 } },
+      { "item": "viz_kpi_approved", "type": "block", "position": { "x": 600, "y": 0, "w": 300, "h": 140 } },
+      { "item": "viz_kpi_escalated", "type": "block", "position": { "x": 900, "y": 0, "w": 300, "h": 140 } },
+      { "item": "viz_verdicts_over_time", "type": "block", "position": { "x": 0, "y": 140, "w": 1200, "h": 300 } },
+      { "item": "viz_top_blocked_owasp", "type": "block", "position": { "x": 0, "y": 440, "w": 600, "h": 320 } },
+      { "item": "viz_escalation_by_agent", "type": "block", "position": { "x": 600, "y": 440, "w": 600, "h": 320 } },
+      { "item": "viz_mitre_table", "type": "block", "position": { "x": 0, "y": 760, "w": 1200, "h": 300 } },
+      { "item": "viz_escalation_queue", "type": "block", "position": { "x": 0, "y": 1060, "w": 1200, "h": 320 } }
+    ]
+  },
+  "title": "OASIS AI Agent Security Gateway — Runtime Operations",
+  "description": "Monitors Allowed vs. Blocked vs. Escalated LangGraph gateway verdicts, OWASP/MITRE top blocked reasons, and the human escalation review queue."
+}

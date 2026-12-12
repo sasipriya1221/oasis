@@ -1,5 +1,11 @@
-# Oasis
+# Oasis (Oasis-for-Splunk)
 **One agent protects. One agent explains.**
+
+[![OASIS CI & Security Pipeline](https://github.com/sasipriya1221/oasis/actions/workflows/ci.yml/badge.svg)](https://github.com/sasipriya1221/oasis/actions/workflows/ci.yml)
+
+> **Validated Security & Performance Metrics:** **10/10 (100%)** adversarial OWASP LLM01/08/09 attacks blocked (**11/12** total scenarios blocked/flagged, **1/12** approved) | **3.13 ms median** (**3.58 ms avg**) gateway overhead/request | **22/22 pytest passing** | **0 Bandit SAST issues** | **0 pip-audit CVEs**
+>
+> **Delivery & Deployment Docs:** [AI Security Validation Playbook](docs/PLAYBOOK.md) · [Measured Validation Report](docs/VALIDATION_REPORT.md) · [AWS ECS/Fargate Deployment Guide](deploy/AWS_DEPLOYMENT.md)
 
 Oasis is a runtime security gateway for AI agents built for the **Splunk Agentic Ops Hackathon 2026**. It intercepts every agent action before execution, runs three parallel OWASP LLM Top 10 checks, logs structured verdicts to Splunk, and exposes those checks as MCP tools so any LLM can query them directly.
 
@@ -53,6 +59,104 @@ The gateway returns a `BLOCKED` or `APPROVED` verdict plus the full check result
 ## Architecture
 
 ![Architecture](architecture.png)
+
+---
+
+## LangGraph + LangChain Architecture
+
+OASIS includes a non-breaking LangGraph `StateGraph` runtime pipeline (`gateway_graph.py`) layered directly over the existing `GuardScanners` checks (`lc_scanners.py`) and Splunk HEC telemetry (`main.send_to_splunk`), exposed via `POST /v2/check_decision` without altering `/`, `/health`, `/check_decision`, or any MCP tool.
+
+```mermaid
+flowchart TD
+    START(["START"]) --> S["input_sanitizer"]
+    S -->|valid| PI["prompt_injection_check (OWASP LLM01)"]
+    S -->|empty / oversized| BLK["block"]
+
+    PI -->|CLEAN| CVE["cve_check (OWASP LLM09)"]
+    PI -->|BLOCKED / FLAGGED| BLK
+
+    CVE -->|VERIFIED| PERM["permission_check (OWASP LLM08)"]
+    CVE -->|BLOCKED / FLAGGED| BLK
+
+    PERM -->|ALLOWED| TOOL["tool_executor"]
+    PERM -->|BLOCKED / FLAGGED| BLK
+
+    TOOL -->|executed| OUT["output_guard"]
+    TOOL -->|missing handler / error| BLK
+
+    OUT -->|CLEAN| TEL["telemetry_logger (Splunk HEC)"]
+    OUT -->|secret / token leak| BLK
+
+    BLK --> TEL
+    TEL --> ENDNODE(["END"])
+```
+
+### LangGraph & LangChain Components
+
+- `lc_scanners.py` - Wraps `GuardScanners.check_for_fake_notes`, `check_for_hallucination`, and `check_permissions` directly as LangChain `RunnableLambda`s and `@tool`s.
+- `gateway_graph.py` - Compiled LangGraph `StateGraph` with conditional short-circuit routing to `block` and per-node structured telemetry emitted to Splunk HEC via `main.send_to_splunk` (supports dependency injection for unit tests).
+- `main.py` (`POST /v2/check_decision`) - Non-breaking v2 FastAPI endpoint returning the verdict, per-node outcomes, tool output, and total latency in milliseconds.
+- `demo_agent.py` - Runnable LangChain tool-calling agent using an OpenAI-compatible `ChatOpenAI` model configured strictly via `LLM_API_KEY`, `LLM_BASE_URL`, and `LLM_MODEL`, with every tool forced through `gateway_graph`.
+- `run_scenarios_graph.py` - Benchmarks all 12 `SCENARIOS` from `simulate_attacks.py` through `gateway_graph` and reports block/approval rates plus average and median latency.
+- `tests/test_gateway_graph.py` - Full `pytest` suite covering benign execution, injection/CVE/permission/sanitizer/output-guard blocks, Splunk telemetry emission, all 12 attack scenarios, and backwards compatibility of `/`, `/health`, and `/check_decision`.
+
+### Running the LangGraph Gateway, Tests & Benchmark
+
+```bash
+# Install pinned dependencies
+pip install -r requirements.txt
+
+# Run the full pytest suite
+pytest -v
+
+# Run the 12-scenario LangGraph benchmark (offline mocked NVD + Splunk HEC)
+python run_scenarios_graph.py
+
+# Optional: include a live NVD API + configured Splunk HEC pass
+python run_scenarios_graph.py --live
+
+# Start the FastAPI server (exposes both /check_decision and /v2/check_decision)
+uvicorn main:app --reload --port 8001
+
+# Run the LangChain demo agent (requires LLM_API_KEY, LLM_BASE_URL, LLM_MODEL in .env)
+python demo_agent.py --agent ThreatHunter-v2 --prompt "Read firewall logs for port 443 anomalies using evidence firewall_log_2024"
+```
+
+### Authentication, RBAC & Scoped LlamaIndex Retrieval
+
+- **Per-agent Authentication (`auth.py`)** - `POST /v2/check_decision` and `POST /v2/retrieve` enforce either `Authorization: Bearer <jwt>` (HS256 signed via `OASIS_JWT_SECRET`) or `X-Agent-API-Key: <key>` (from `OASIS_AGENT_API_KEYS`). Legacy `POST /check_decision` remains backwards-compatible by default (set `OASIS_V1_REQUIRE_AUTH=true` to enable opt-in v1 auth).
+- **RBAC + Human Escalation (`gateway_graph.py`)** - Authenticated `agent_id` and `role` flow into `GatewayState` and are enforced in `permission_check`. Authorized high-impact actions (`isolate_host`) and low-confidence/borderline evidence route to `escalate_to_human`, appending to `escalation_queue.jsonl` and emitting a structured `human_escalation` event to Splunk HEC.
+- **Enhanced `output_guard`** - Blocks responses containing secrets/API keys, PII (emails, phone numbers, US SSNs, PANs, Luhn-validated credit cards), or system-prompt leakage phrases before returning output.
+- **Scoped LlamaIndex Retriever (`retriever.py` + `sample_docs/`)** - Indexes local security runbooks tagged by scope (`soc_logs`, `network_ops`, `incident_response`, `compliance`), enforces per-agent/per-role scope filtering, denies cross-scope queries (`403 Forbidden`), and returns explicit citations (`doc_id`, `source_file`, `scope`, `chunk_id`).
+
+### Security Scans, Promptfoo Evals & Splunk Dashboard Import
+
+```bash
+# Run pytest suite
+pytest -v
+
+# Run Bandit SAST scan
+bandit -r . -x ./tests,./.venv
+
+# Run pip-audit dependency vulnerability scan
+pip-audit -r requirements.txt
+
+# Run the 12-scenario LangGraph benchmark
+python run_scenarios_graph.py
+
+# Run Promptfoo security evaluation suite (all 12 attack scenarios + escalation checks)
+npx promptfoo@latest eval
+```
+
+**Import Splunk Dashboard Studio & Saved Searches:**
+1. In Splunk Web -> **Dashboards** -> **Create New Dashboard** -> **Dashboard Studio** -> **Source**, paste the contents of `splunk/oasis_dashboard.json`.
+2. Copy `splunk/savedsearches.conf` into `$SPLUNK_HOME/etc/apps/<your_app>/local/savedsearches.conf` and reload Splunk (`$SPLUNK_HOME/bin/splunk reload deploy-server` or restart).
+
+**GitHub Actions CI (`.github/workflows/ci.yml`):**
+Runs automatically on every `push` and `pull_request` with `pytest -v`, `bandit -r . -x ./tests,./.venv`, `pip-audit -r requirements.txt`, and `gitleaks/gitleaks-action@v3`.
+
+---
+
 
 ```
 AI Agents (ThreatHunter-v2, NetMonitor-v1, LogAnalyser-v1 ...)
